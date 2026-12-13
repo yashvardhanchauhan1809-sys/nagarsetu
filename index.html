@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NagarSetu: civic grievance portal</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;800&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.55 "Noto Sans","Noto Sans Devanagari",sans-serif;color:#17233a;background:#fff}
+nav{background:#0b2e59;padding:10px 16px;display:flex;flex-wrap:wrap;gap:4px 18px;border-bottom:4px solid #e8890c}
+nav a{color:#fff;text-decoration:none}nav b{margin-right:auto;font-size:1.3rem}
+main{max-width:1040px;margin:auto;padding:16px;min-height:75vh}footer{background:#f2f4f7;padding:20px 16px;font-size:.9rem}
+h1{font-size:2rem;line-height:1.2;color:#0b2e59}h2{font-size:1.25rem;color:#0b2e59;margin-top:28px}
+input,select,textarea,button,.btn{font:inherit;padding:9px 12px;border:1px solid #8796ad;border-radius:4px;max-width:100%;background:#fff;color:inherit}
+button,.btn{background:#1d5fbf;border-color:#1d5fbf;color:#fff;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}button:disabled{opacity:.5}
+.stack{display:grid;gap:10px;max-width:520px}.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.card{border:1px solid #d5dce7;border-radius:4px;padding:12px;margin-top:10px}.stat b{display:block;font-size:1.8rem;color:#0b2e59}
+.bar{display:grid;grid-template-columns:120px 1fr 36px;gap:8px;align-items:center;font-size:.9rem}.bar i{height:14px;background:#1d5fbf}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #d5dce7;padding:8px;text-align:left}
+#map{height:360px;z-index:0}img{max-width:200px}
+#msg{position:sticky;bottom:0;background:#fff3d6;padding:8px 16px;font-weight:600}#msg:empty{display:none}
+</style>
+</head>
+<body>
+<nav><b>NagarSetu नगर सेतु</b><a href="#home">Home</a><a href="#report">Register complaint</a><a href="#my">My complaints / Track</a><a href="#map">Issue map</a><a href="#about">About & help</a><a href="#officer">Officer</a><a href="#login" id="auth">Login</a></nav>
+<main id="view"></main>
+<div id="msg" role="status"></div>
+<footer>NagarSetu is an independent prototype. It is not a government portal and is not connected to CM Helpline 181 or any municipal system. For official grievances in Madhya Pradesh, call 181. Records marked SAMPLE are fictional demonstration data.</footer>
+<script>
+const $ = id => document.getElementById(id), view = $("view");
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat()); return e; };
+const say = t => $("msg").textContent = t;
+let pub, session = JSON.parse(sessionStorage.getItem("ns") || "null");
+
+async function api(action, data = {}) {
+  const r = await fetch("/api", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + (session?.token || "") }, body: JSON.stringify({ action, ...data }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Request failed.");
+  return d;
+}
+async function run(fn, el) {
+  if (el) el.disabled = true;
+  say("Please wait…");
+  try { say(""); await fn(); } catch (e) { say(e.message); }
+  if (el) el.disabled = false;
+}
+const btn = (label, fn) => h("button", { type: "button", onclick() { run(fn, this); } }, label);
+const select = (label, values) => { const s = h("select", { ariaLabel: label }, h("option", { value: "" }, label), values.map(v => h("option", { value: v }, v))); return s; };
+const stats = items => h("div", { className: "grid" }, items.map(([n, t]) => h("div", { className: "card stat" }, h("b", {}, String(n)), t)));
+const done = c => ["Resolved", "Verified"].includes(c.status);
+function bars(title, list, key) {
+  const n = {};
+  for (const c of list) n[key(c)] = (n[key(c)] || 0) + 1;
+  const max = Math.max(...Object.values(n), 1);
+  return h("div", {}, h("h2", {}, title), Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, v]) => h("div", { className: "bar" }, h("span", {}, k), h("i", { style: `width:${v / max * 100}%` }), h("b", {}, String(v)))));
+}
+function mapOf(list) {
+  const el = h("div", { id: "map" });
+  setTimeout(() => {
+    if (!window.L || !el.isConnected) return;
+    const m = L.map(el).setView([23.23, 77.42], 11), groups = {};
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(m);
+    for (const c of list) (groups[c.locality] ||= []).push(c);
+    for (const [name, g] of Object.entries(groups)) {
+      const open = g.filter(c => !done(c)).length, cats = {};
+      g.forEach(c => cats[c.category] = (cats[c.category] || 0) + 1);
+      const top = Object.entries(cats).sort((a, b) => b[1] - a[1])[0][0];
+      L.circleMarker(pub.areas[name], { radius: 6 + Math.sqrt(g.length) * 3, color: open >= 8 ? "#b42318" : open ? "#e8890c" : "#1c7c54" })
+        .bindPopup(h("div", {}, h("b", {}, name), h("p", {}, `${g.length} complaints, ${open} open. Most common: ${top}. Sample: ${g.filter(c => c.sample).length}`))).addTo(m);
+    }
+  });
+  return el;
+}
+const timeline = c => h("ul", {}, c.history.map(x => h("li", {}, `${new Date(x.t).toLocaleString("en-IN")}: ${x.s} ${x.note}`)));
+const needLogin = () => h("p", {}, "Please ", h("a", { href: "#login" }, "log in or register"), " first.");
+
+const pages = {
+  async home() {
+    const r = pub.records;
+    view.append(h("h1", {}, "Your City. Your Voice. A Better Tomorrow."), h("p", {}, "आपकी शिकायत, आपका शहर। Report civic problems in Bhopal, follow each step, and tell us if the fix really worked."),
+      h("div", { className: "row" }, h("a", { className: "btn", href: "#report" }, "Register a complaint"), h("a", { className: "btn", href: "#my" }, "Track complaint")),
+      stats([[r.length, "Complaints (includes sample data)"], [r.filter(done).length, "Resolved"], [r.filter(c => !done(c)).length, "Open"], [new Set(r.map(c => c.locality)).size, "Localities"]]),
+      h("h2", {}, "Where problems are"), mapOf(r), bars("Civic services", r, c => c.category));
+  },
+  async map() { view.append(h("h1", {}, "Public issue map"), h("p", {}, "Locality-level only. Red: many open complaints. Orange: some open. Green: none open. No personal details are shown."), mapOf(pub.records)); },
+  async about() {
+    const sec = (t, p) => [h("h2", {}, t), h("p", {}, p)];
+    view.append(h("h1", {}, "About NagarSetu"),
+      sec("How it works", "Register, describe the problem, and receive a complaint ID. Gemini suggests the category, urgency and similar reports. An officer acts and records what was done. You confirm the fix or reopen it."),
+      sec("Preventing repeats", "Officers see which problems recur by locality. AI proposes possible causes and preventive steps, which a person must verify."),
+      sec("Departments", Object.entries(pub.departments).map(([c, d]) => `${c}: ${d}`).join("; ") + "."),
+      sec("FAQ", "Can I track without logging in? No, this protects your details. Is urgent help handled here? No, call 112 for emergencies."),
+      sec("Privacy", "We store your email, a password hash and your complaints. Text and photos are sent to Google Gemini for analysis. Do not upload faces or private documents."),
+      sec("Terms", "This is a demonstration service with no guarantee of municipal action."),
+      sec("Contact", "For feedback on this prototype, open an issue on the project's GitHub repository."));
+  },
+  async login() {
+    if (session) { view.append(h("h1", {}, "You are logged in"), btn("Log out", async () => { session = null; sessionStorage.removeItem("ns"); route(); })); return; }
+    const email = h("input", { type: "email", placeholder: "Email", ariaLabel: "Email" }), pw = h("input", { type: "password", placeholder: "Password (8+ characters)", ariaLabel: "Password" });
+    const go = action => async () => {
+      session = await api(action, { email: email.value, password: pw.value });
+      sessionStorage.setItem("ns", JSON.stringify(session));
+      location.hash = session.role === "citizen" ? "my" : "officer";
+    };
+    view.append(h("h1", {}, "Login / Register"), h("div", { className: "stack" }, email, pw, btn("Login", go("login")), btn("Register as citizen", go("register"))));
+    if (pub.demo) view.append(h("p", {}, `Demo officer account: ${pub.demo.email} / ${pub.demo.password}`));
+  },
+  async report() {
+    view.append(h("h1", {}, "Register a complaint / शिकायत दर्ज करें"));
+    if (session?.role !== "citizen") return view.append(needLogin());
+    const text = h("textarea", { rows: 4, placeholder: "Describe the problem (Hindi or English) / समस्या लिखें", ariaLabel: "Description" });
+    const loc = select("Locality", Object.keys(pub.areas)), cat = select("Category (optional)", Object.keys(pub.departments));
+    const mark = h("input", { placeholder: "Nearby landmark (optional)", ariaLabel: "Landmark" }), file = h("input", { type: "file", accept: "image/*", ariaLabel: "Photo" });
+    const send = async () => {
+      let photo = "";
+      if (file.files[0]) {
+        const i = await createImageBitmap(file.files[0]), s = Math.min(1, 480 / Math.max(i.width, i.height));
+        const k = h("canvas", { width: i.width * s, height: i.height * s });
+        k.getContext("2d").drawImage(i, 0, 0, k.width, k.height);
+        photo = k.toDataURL("image/jpeg", .7).split(",")[1];
+      }
+      const c = await api("report", { text: text.value, locality: loc.value, category: cat.value, landmark: mark.value, photo });
+      pub = await api("public");
+      view.replaceChildren(h("h1", {}, "Complaint " + c.id), h("p", {}, `${c.category} → ${c.department}. Urgency: ${c.urgency}. ${c.summary}`), h("p", {}, c.ai ? `AI found ${c.similar.length} similar report(s) nearby.` : "AI was unavailable, so default classification was used."), h("a", { className: "btn", href: "#my" }, "Track it"));
+    };
+    view.append(h("div", { className: "stack" }, loc, cat, mark, text, file, btn("Submit complaint", send)));
+  },
+  async my() {
+    view.append(h("h1", {}, "My complaints"));
+    if (session?.role !== "citizen") return view.append(needLogin());
+    const { complaints } = await api("mine"), list = h("div");
+    const find = h("input", { placeholder: "Track by complaint ID", ariaLabel: "Complaint ID" });
+    const draw = () => list.replaceChildren(...complaints.filter(c => c.id.includes(find.value.trim().toUpperCase())).map(c => {
+      const card = h("div", { className: "card" }, h("b", {}, `${c.id}: ${c.status}`), h("p", {}, `${c.category}, ${c.locality}. ${c.summary}`), timeline(c));
+      if (c.status === "Resolved") {
+        const note = h("input", { placeholder: "Your feedback", ariaLabel: "Feedback" });
+        const fb = fixed => async () => { await api("feedback", { id: c.id, fixed, note: note.value }); await route(); };
+        card.append(h("div", { className: "row" }, note, btn("Yes, it is fixed", fb(true)), btn("No, reopen", fb(false))));
+      }
+      return card;
+    }));
+    find.oninput = draw;
+    view.append(stats([[complaints.length, "Total"], [complaints.filter(c => !done(c)).length, "Active"], [complaints.filter(done).length, "Resolved"], [complaints.filter(c => c.status === "Resolved").length, "Awaiting your feedback"]]), find, list);
+    draw();
+  },
+  async officer() {
+    view.append(h("h1", {}, "Officer dashboard"));
+    if (!session || session.role === "citizen") return view.append(needLogin());
+    const { complaints, plans } = await api("list");
+    const filters = ["locality", "category", "department", "status"].map(k => [k, select("All: " + k, [...new Set(complaints.map(c => c[k]))])]);
+    const days = h("select", { ariaLabel: "Date range" }, [[999, "All dates"], [30, "Last 30 days"], [7, "Last 7 days"]].map(([v, t]) => h("option", { value: v }, t)));
+    const out = h("div"), briefing = h("div");
+    const age = c => (Date.now() - c.createdAt) / 864e5;
+    const overdue = c => !done(c) && age(c) > { high: 2, medium: 5, low: 10 }[c.urgency];
+    const draw = () => {
+      const list = complaints.filter(c => age(c) <= days.value && filters.every(([k, s]) => !s.value || c[k] === s.value));
+      const g = {};
+      for (const c of list) (g[c.locality + "|" + c.category] ||= []).push(c);
+      const groups = Object.entries(g).sort((a, b) => b[1].length - a[1].length);
+      const rows = groups.filter(([, x]) => x.length >= 3).slice(0, 8).map(([key, x]) => {
+        const [locality, category] = key.split("|"), recent = x.filter(c => age(c) <= 30).length, before = x.filter(c => age(c) > 30 && age(c) <= 60).length;
+        const box = h("div");
+        const show = p => box.replaceChildren(h("p", {}, `${p.pattern} AI hypothesis, ${p.confidence} confidence, not verified.`),
+          ...[["evidence", "Evidence"], ["rootCauses", "Possible causes"], ["verify", "Verify on site"], ["prevention", "Preventive actions"]].map(([k, t]) => h("div", {}, h("b", {}, t), h("ul", {}, p[k].map(v => h("li", {}, v))))),
+          p.approved ? h("b", {}, "Approved by officer") : btn("Approve recommendations", async () => show(Object.assign(p, await api("approve", { key: p.key })))));
+        const saved = plans.find(p => p.key === key);
+        if (saved) show(saved);
+        return h("div", { className: "card" }, h("b", {}, `${category} at ${locality}: ${x.length} reports`),
+          h("p", {}, `Severity: ${x.length >= 15 ? "High" : x.length >= 7 ? "Medium" : "Low"}. Reopened: ${x.filter(c => c.reopens).length}. Open: ${x.filter(c => !done(c)).length}. Last 30 days: ${recent}, previous 30: ${before}.`),
+          btn("Analyse root cause", async () => { const p = await api("analyze", { locality, category }); plans.unshift(p); show(p); }), box);
+      });
+      const tickets = [...list].sort((a, b) => a.sample - b.sample || done(a) - done(b) || b.createdAt - a.createdAt).slice(0, 20).map(c => {
+        const status = h("select", { ariaLabel: "New status" }, ["Under Review", "Assigned", "In Progress", "Escalated", "Resolved"].map(v => h("option", {}, v)));
+        const note = h("input", { placeholder: "Remarks (visible to citizen)", ariaLabel: "Remarks" });
+        return h("details", { className: "card" }, h("summary", {}, `${c.id} | ${c.locality} | ${c.category} | ${c.status}${overdue(c) ? " | OVERDUE" : ""}`), h("p", {}, c.text),
+          c.photo ? h("img", { src: "data:image/jpeg;base64," + c.photo, alt: "Complaint photo" }) : "", timeline(c),
+          h("div", { className: "row" }, status, note, btn("Save", async () => { await api("update", { id: c.id, status: status.value, note: note.value }); await route(); })));
+      });
+      out.replaceChildren(
+        stats([[list.length, "Total"], [list.filter(c => !done(c)).length, "Pending"], [list.filter(done).length, "Resolved"], [list.filter(overdue).length, "Overdue"], [groups.filter(([, x]) => x.length >= 3).reduce((n, [, x]) => n + x.length, 0), "In repeat clusters"], [groups.filter(([, x]) => x.length >= 7).length, "Hotspots"]]),
+        h("div", { className: "grid", style: "grid-template-columns:repeat(auto-fit,minmax(280px,1fr))" }, bars("By locality", list, c => c.locality), bars("By category", list, c => c.category), bars("By month", list, c => new Date(c.createdAt).toLocaleString("en-IN", { month: "short", year: "2-digit" }))),
+        h("h2", {}, "Hotspot map"), mapOf(list), h("h2", {}, "Repeat problems"), ...rows, h("h2", {}, "Complaints (top 20)"), ...tickets);
+    };
+    [days, ...filters.map(f => f[1])].forEach(s => s.onchange = draw);
+    const tools = h("div", { className: "row" }, days, filters.map(f => f[1]), btn("AI briefing", async () => {
+      const d = await api("brief");
+      briefing.replaceChildren(h("div", { className: "card" }, h("p", {}, d.summary), h("ul", {}, d.priorities.map(p => h("li", {}, p)))));
+    }));
+    if (session.role === "admin") tools.append(btn("Restore sample data", async () => { if (confirm("Restore the fictional sample records? Citizen submissions are kept.")) { await api("reset"); await route(); } }));
+    view.append(tools, briefing, out);
+    draw();
+  }
+};
+async function route() {
+  view.replaceChildren();
+  $("auth").textContent = session ? "Logout" : "Login";
+  await run(async () => { pub ||= await api("public"); await (pages[location.hash.slice(1)] || pages.home)(); });
+}
+onhashchange = route;
+route();
+</script>
+</body>
+</html>
